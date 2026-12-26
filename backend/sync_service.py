@@ -1,12 +1,12 @@
 
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from database import Base
 from models import Company, Shipment, ShipmentEvent
 from tms_client import TMSClient
-from datetime import datetime
+
 
 def parse_tms_timestamp(value: str):
     """Parse an ISO 8601 timestamp returned by the TMS."""
@@ -106,7 +106,6 @@ def get_or_create_shipment(db: Session, ndr: dict):
     return shipment, True
 
 
-
 def record_ndr_event(db: Session, shipment: Shipment, ndr: dict):
     """Record an NDR event using its unique TMS identifier."""
 
@@ -150,7 +149,6 @@ def record_ndr_event(db: Session, shipment: Shipment, ndr: dict):
     return event, True
 
 
-
 def sync_ndrs(db: Session, status="open", per_page=50, max_pages=None):
     """Fetch NDR pages and synchronize them into Dellivery."""
 
@@ -165,11 +163,13 @@ def sync_ndrs(db: Session, status="open", per_page=50, max_pages=None):
     }
 
     page = 1
+    seen_awbs = set()
 
     try:
         while page is not None and (
-    max_pages is None or stats["pages_processed"] < max_pages
-):
+            max_pages is None
+            or stats["pages_processed"] < max_pages
+        ):
             result = client.get_ndrs(
                 status=status,
                 page=page,
@@ -181,10 +181,16 @@ def sync_ndrs(db: Session, status="open", per_page=50, max_pages=None):
             for ndr in ndrs:
                 shipment, created = get_or_create_shipment(db, ndr)
 
-                if created:
-                    stats["shipments_created"] += 1
-                else:
-                    stats["shipments_updated"] += 1
+                awb = ndr["awb"]
+
+                # Count each shipment only once per sync run.
+                if awb not in seen_awbs:
+                    if created:
+                        stats["shipments_created"] += 1
+                    else:
+                        stats["shipments_updated"] += 1
+
+                    seen_awbs.add(awb)
 
                 _, event_created = record_ndr_event(
                     db,
