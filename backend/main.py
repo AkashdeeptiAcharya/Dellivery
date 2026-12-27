@@ -1,17 +1,23 @@
 
-from fastapi import FastAPI, Depends, Query
+from fastapi import FastAPI, Depends, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.orm import Session
+
+import httpx
 
 from database import get_db
 from models import Company, Shipment
 from sync_service import sync_ndrs
+from evaluation_service import create_evaluation_conversation
+
 
 app = FastAPI(
     title="Dellivery API",
     description="NDR rescue and delivery resolution platform",
     version="1.0.0",
 )
+
 
 # Allow our React frontend to communicate with the backend.
 app.add_middleware(
@@ -22,6 +28,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+# -------------------------
+# REQUEST MODELS
+# -------------------------
+
+class EvaluationConversationRequest(BaseModel):
+    awb: str = Field(min_length=1, max_length=100)
+    tms_api_key: SecretStr = Field(min_length=1)
+
+
+# -------------------------
+# HEALTH CHECKS
+# -------------------------
 
 @app.get("/")
 def health_check():
@@ -39,11 +58,19 @@ def api_health():
     }
 
 
+# -------------------------
+# COMPANIES
+# -------------------------
+
 @app.get("/api/companies")
 def get_companies(db: Session = Depends(get_db)):
     companies = db.query(Company).all()
     return companies
 
+
+# -------------------------
+# SHIPMENTS
+# -------------------------
 
 @app.get("/api/shipments")
 def get_shipments(
@@ -99,6 +126,10 @@ def get_shipments(
     }
 
 
+# -------------------------
+# TMS SYNCHRONIZATION
+# -------------------------
+
 @app.post("/api/sync/ndrs")
 def synchronize_ndrs(
     db: Session = Depends(get_db),
@@ -114,3 +145,55 @@ def synchronize_ndrs(
         "message": "NDR synchronization completed",
         "results": result,
     }
+
+
+# -------------------------
+# EVALUATION API
+# -------------------------
+
+@app.post("/api/eval/conversations")
+def start_evaluation_conversation(
+    request: EvaluationConversationRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        result = create_evaluation_conversation(
+            db=db,
+            awb=request.awb,
+            api_key=request.tms_api_key.get_secret_value(),
+        )
+
+        return result
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        )
+
+    except httpx.HTTPStatusError as error:
+        status_code = error.response.status_code
+
+        # Do not expose the upstream response body or credentials.
+        if status_code in {401, 403}:
+            raise HTTPException(
+                status_code=401,
+                detail="TMS authentication failed.",
+            )
+
+        if status_code == 404:
+            raise HTTPException(
+                status_code=404,
+                detail="The requested TMS resource was not found.",
+            )
+
+        raise HTTPException(
+            status_code=502,
+            detail="The TMS service could not complete the request.",
+        )
+
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not communicate with the TMS service.",
+        )

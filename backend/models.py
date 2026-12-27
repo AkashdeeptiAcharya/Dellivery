@@ -1,3 +1,4 @@
+
 from sqlalchemy import (
     Column,
     Integer,
@@ -6,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     Numeric,
     Boolean,
+    UniqueConstraint,
     func,
 )
 
@@ -26,6 +28,7 @@ class Company(Base):
         server_default=func.now(),
         nullable=False,
     )
+
 
 class Shipment(Base):
     __tablename__ = "shipments"
@@ -48,7 +51,7 @@ class Shipment(Base):
 
     # Payment information
     payment_mode = Column(String(30), nullable=True)
-    cod_amount = Column(Numeric(10,2), nullable=True)
+    cod_amount = Column(Numeric(10, 2), nullable=True)
 
     # Customer information
     customer_name = Column(String(150), nullable=True)
@@ -75,6 +78,14 @@ class Shipment(Base):
 class Conversation(Base):
     __tablename__ = "conversations"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "channel",
+            "external_id",
+            name="uq_conversations_channel_external_id",
+        ),
+    )
+
     id = Column(Integer, primary_key=True, index=True)
 
     # Shipment being discussed
@@ -88,6 +99,16 @@ class Conversation(Base):
     # Conversation state
     status = Column(String(30), nullable=False, default="open")
     language = Column(String(30), nullable=True)
+    channel = Column(
+        String(30),
+        nullable=False,
+        default="evaluation",
+        server_default="evaluation",
+    )
+    external_id = Column(String(150), nullable=True)
+
+    # Structured conversation state
+    state_data = Column(JSONB, nullable=False, default=dict, server_default="{}")
 
     # Resolution
     outcome = Column(String(100), nullable=True)
@@ -112,8 +133,22 @@ class Conversation(Base):
 
     resolved_at = Column(DateTime(timezone=True), nullable=True)
 
+
 class Message(Base):
     __tablename__ = "messages"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "conversation_id",
+            "idempotency_key",
+            name="uq_messages_conversation_idempotency",
+        ),
+        UniqueConstraint(
+            "conversation_id",
+            "provider_message_id",
+            name="uq_messages_conversation_provider_id",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
 
@@ -134,6 +169,13 @@ class Message(Base):
     # Message delivery state
     delivery_status = Column(String(30), nullable=True)
 
+    # Duplicate prevention and provider integration
+    idempotency_key = Column(String(150), nullable=True)
+    provider_message_id = Column(String(150), nullable=True)
+
+    # Additional structured information
+    message_metadata = Column(JSONB, nullable=True)
+
     # Timestamp
     created_at = Column(
         DateTime(timezone=True),
@@ -141,17 +183,18 @@ class Message(Base):
         nullable=False,
     )
 
+
 class ShipmentEvent(Base):
     __tablename__ = "shipment_events"
 
     id = Column(Integer, primary_key=True, index=True)
 
     tms_ndr_id = Column(
-    String(100),
-    nullable=True,
-    unique=True,
-    index=True,
-)
+        String(100),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
 
     # Shipment associated with this event
     shipment_id = Column(
